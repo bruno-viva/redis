@@ -138,7 +138,15 @@ consume_result multiplexer::consume_impl(system::error_code& ec)
 
    BOOST_ASSERT(!reqs_.empty());
    BOOST_ASSERT(reqs_.front() != nullptr);
-   BOOST_ASSERT(reqs_.front()->get_remaining_responses() != 0);
+
+   // Requests that don't expect a response (e.g. SUBSCRIBE) stay in the queue until the
+   // entire write buffer is written, and the server may answer a later request before that.
+   // It processes requests in order, so it has already received the ones we complete here.
+   while (reqs_.front()->get_remaining_responses() == 0u) {
+      reqs_.front()->notify_done();
+      reqs_.pop_front();
+   }
+
    BOOST_ASSERT(!reqs_.front()->is_waiting());
 
    if (!resp3::parse(parser_, data, reqs_.front()->get_adapter(), ec))
@@ -326,9 +334,15 @@ bool multiplexer::is_next_push(std::string_view data) const noexcept
    if (reqs_.empty())
       return true;
 
-   // The request does not expect any response but we got one. This
+   // The first request that expects a response
+   auto const it = std::find_if(std::begin(reqs_), std::end(reqs_), [](auto const& ptr) {
+      BOOST_ASSERT(ptr != nullptr);
+      return ptr->get_remaining_responses() != 0u;
+   });
+
+   // No request expects a response but we got one. This
    // may happen if for example, subscribe with wrong syntax.
-   if (reqs_.front()->get_remaining_responses() == 0)
+   if (it == std::end(reqs_))
       return true;
 
    // Added to deal with MONITOR and also to fix PR170 which
@@ -336,7 +350,7 @@ bool multiplexer::is_next_push(std::string_view data) const noexcept
    // might start receiving responses before the write operation
    // completed and the request is still marked as staged and not
    // written.
-   return reqs_.front()->is_waiting();
+   return (*it)->is_waiting();
 }
 
 void multiplexer::release_push_requests()
